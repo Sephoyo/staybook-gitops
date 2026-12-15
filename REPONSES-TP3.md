@@ -149,3 +149,149 @@ Trivy lit le **`package-lock.json`** (ou `yarn.lock`, `pnpm-lock.yaml`) : il y t
 **Dans `gateway/`, il n'existe pas** : on y trouve seulement `Dockerfile`, `package.json` et `src`, et il n'y a aucun `package-lock.json` dans tout le projet. Trivy n'a donc rien à analyser (la table est vide), alors que l'image contient bien des paquets Node. Le résultat « aucune faille » n'est donc pas une preuve d'absence de failles : l'outil n'a juste rien pu lire.
 
 **Ce que ça apprend sur `npm install` sans lockfile :** il résout les fourchettes au moment du build, avec les versions les plus récentes autorisées ce jour-là. Deux builds à des dates différentes peuvent donc produire des images différentes, sans qu'aucun fichier du dépôt ne le montre. On ne peut ni auditer ni reproduire ce qui sera livré avant de construire l'image. La bonne pratique est de **commiter le `package-lock.json`** et d'utiliser **`npm ci`** dans le Dockerfile, qui installe exactement les versions du lockfile.
+
+
+### Question 9
+
+_Le workflow a maintenant trois jobs. Pour chacun : que vérifie-t-il ou que produit-il ? Qu'est-ce qui garantit qu'une image qui échoue au scan n'atteint jamais ghcr.io ? (Regardez l'ordre des étapes, et `load: true` / `push: true`.)_
+
+![Q9 et Q10 — le workflow du TP 2 et celui du TP 3](captures/tp3/p2-q9-q10-workflow.png)
+
+1. **`securite-code`** : **vérifie** avant tout build. `trivy config` examine le Dockerfile (mauvaises pratiques), puis `trivy fs --scanners secret` cherche les secrets oubliés dans le dépôt. La deuxième étape a `if: ${{ !cancelled() }}` : elle s'exécute même si la première a échoué, pour tout voir d'un coup.
+2. **`build-scan-push`** : **produit** l'image, après l'avoir vérifiée. Il construit une image locale, scanne et envoie le rapport SARIF dans l'onglet Security, applique la barrière (HIGH et CRITICAL avec correctif, sinon `exit 1`), puis seulement publie sur ghcr.io, génère le SBOM, et signe l'image avec cosign.
+3. **`update-gitops`** : **déploie** (en dev) : il écrit le nouveau tag dans `overlays/dev` du dépôt GitOps, puis commit et push. Argo CD fait le reste.
+
+**Ce qui garantit qu'une image qui échoue ne part jamais sur ghcr.io :** 
+- le premier build se fait avec **`load: true`** : l'image reste dans le Docker local du runner, elle n'est envoyée nulle part ;
+- la **barrière** (`trivy … --exit-code 1`) est placée **avant** la connexion à ghcr.io et avant le build avec **`push: true`** : les étapes s'exécutent dans l'ordre, et la première qui échoue arrête le job, les suivantes sont sautées ;
+- `needs:` empêche les jobs suivants de démarrer si un job précédent a échoué.
+
+Le run rouge de Q13 le montre : les étapes « Connexion à ghcr.io » et « Build multi-architecture et push » apparaissent sautées.
+
+
+### Question 10
+
+_Au TP 2, on écrivait `uses: actions/checkout@v4`. Ici : `uses: actions/checkout@3d3c42e5… # v7.0.1`. Qu'est-ce qu'un tag Git, et qui peut le déplacer ? Cherchez « tj-actions changed-files » (mars 2025) : que s'est-il passé, et en quoi un SHA aurait protégé les dépôts touchés ? Relevez aussi la ligne `permissions: {}` en tête de fichier : que change-t-elle ?_
+
+Un **tag Git** (`v4`, `v7.0.1`) est une **étiquette mobile** qui pointe vers un commit. Elle n'est pas figée : toute personne qui a le droit d'écriture sur le dépôt de l'action (ou qui vole le compte d'un mainteneur) peut la **déplacer** vers un autre commit, et tous les workflows qui écrivent `@v4` exécuteront le nouveau code sans que rien ne change chez eux.
+
+**tj-actions/changed-files (mars 2025) :** un attaquant a obtenu l'accès au dépôt de l'action et a **repointé les tags existants** vers un commit malveillant. Ce code lisait la mémoire du runner et **affichait dans les logs les secrets** du workflow (jetons, clés), visibles dans les logs publics. Les milliers de dépôts qui utilisaient un tag ont été touchés.
+
+**Un SHA aurait protégé :** un identifiant de commit est le **hachage de son contenu**, on ne peut pas le déplacer. Un dépôt épinglé sur `@3d3c42e5…` continuait d'exécuter exactement le code relu, et pas le commit malveillant. Le commentaire `# v7.0.1` est là pour que l'humain s'y retrouve.
+
+**`permissions: {}`** retire **tous les droits** du `GITHUB_TOKEN` par défaut. Chaque job doit ensuite demander explicitement ce dont il a besoin (`contents: read`, `packages: write`, `id-token: write`…). Une action compromise ne peut ainsi utiliser que les droits strictement nécessaires à son job.
+
+
+### Question 11
+
+_Quel job échoue, à quelle étape, avec quel message ? Les deux autres jobs ont-ils tourné ? Une image a-t-elle été publiée ? StayBook dev a-t-il changé ? Reliez ce message à la question 7._
+
+![Q11 — premier push : le pipeline est rouge](captures/tp3/p2-q11-run-rouge-1.png)
+
+**Le job `securite-code`** échoue, à l'étape « **Dockerfile — mauvaises configurations** », avec :
+`DS-0002 (HIGH): Specify at least 1 USER command in Dockerfile with non-root user as argument`, puis `Process completed with exit code 1`. C'est exactement le problème relevé à la Q7 avec `trivy config` à la main : le conteneur tourne en root. L'étape suivante (secrets) a tourné et réussi, grâce à `if: !cancelled()`.
+
+**Les deux autres jobs n'ont pas tourné** (`build-scan-push` et `update-gitops` sont « skipped ») : ils dépendent de `securite-code` via `needs:`.
+
+**Aucune image n'a été publiée** : le job qui construit et pousse n'a même pas démarré. Je n'ai pas pu lister les versions du package ghcr.io (mon jeton GitHub n'a pas la portée `read:packages`), mais le résultat est le même : aucun commit `ci(dev)` n'est apparu dans `staybook-gitops`. **StayBook dev n'a donc pas changé**, il reste sur l'image précédente.
+
+
+### Question 12
+
+_Dans le `git diff` : quelle image de base remplace `nginx:1.27-alpine` ? Pourquoi le port passe-t-il de 80 à 8080 dans `nginx.conf` ? Pourquoi `USER 101` et non `USER nginx` ?_
+
+![Q12 — le diff du Dockerfile non-root](captures/tp3/p2-q12-diff-non-root.png)
+
+- **Image de base :** `nginxinc/nginx-unprivileged:1.27-alpine`, la variante officielle de nginx prévue pour tourner **sans privilèges**. La version de nginx ne change pas (1.27).
+- **Port 8080 :** sous Linux, seul root peut ouvrir un port inférieur à 1024 (les ports « privilégiés »). Un nginx lancé par un utilisateur ordinaire ne peut pas écouter sur le 80 : il écoute sur 8080.
+- **`USER 101` plutôt que `USER nginx` :** Kubernetes vérifie `runAsNonRoot` sur un **UID numérique**. Avec un nom, il devrait lire `/etc/passwd` dans l'image, ce qu'il ne fait pas : il refuserait le pod avec « image has non-numeric user (nginx), cannot verify user is non-root ». Un UID numérique est vérifiable directement.
+
+
+### Question 13
+
+_Le premier job passe. Où le pipeline s'arrête-t-il cette fois ? Combien de failles ? Le problème « root » et le problème « failles » étaient-ils liés ? Lequel se voit dans le Dockerfile, lequel ne se voit que dans l'image ?_
+
+![Q13 — deuxième push : la barrière bloque l'image](captures/tp3/p2-q13-run-rouge-2.png)
+
+`securite-code` passe. Le pipeline s'arrête dans `build-scan-push`, à l'étape « **Scan de l'image — barrière** » : **78 failles** (75 HIGH et 3 CRITICAL) avec un correctif disponible. Le build local et le rapport SARIF ont fonctionné, mais la connexion à ghcr.io, le push, le SBOM et la signature sont sautés (`-`) : rien n'est publié, et `update-gitops` ne tourne pas.
+
+**Les deux problèmes ne sont pas liés.** Être non-root (le `USER`) se voit **dans le Dockerfile**, par lecture : `trivy config` l'attrape avant même de construire. Les failles viennent du **contenu** de l'image de base (paquets Alpine, nginx 1.27) : le Dockerfile ne les montre pas, il faut **construire l'image et la scanner**. On peut avoir une image non-root pleine de failles, ou une image à jour qui tourne en root.
+
+
+### Question 14
+
+_Trois choses distinguent ce Dockerfile du précédent : la version, la variante `slim`, `apk upgrade`. À quoi sert chacune ? Laquelle réduira le nombre de failles futures ?_
+
+![Q14 — le diff du Dockerfile à jour](captures/tp3/p2-q14-diff-a-jour.png)
+
+![Q14 — troisième push : les trois jobs passent](captures/tp3/p2-q14-run-vert.png)
+
+- **Version (nginx 1.31 au lieu de 1.27)** : corrige les failles déjà connues de l'ancienne version de nginx et de l'image de base qui va avec.
+- **Variante `alpine-slim`** : image allégée, avec moins de paquets et de modules installés. Moins de code embarqué veut dire moins de composants dans lesquels des failles seront découvertes, c'est-à-dire une **surface d'attaque réduite**.
+- **`apk upgrade`** : applique, au moment du build, les correctifs publiés depuis la construction de l'image de base. C'est un rattrapage ponctuel, valable pour aujourd'hui seulement.
+
+**Celle qui réduit le plus les failles futures : la variante `slim`.** Ce qui n'est pas dans l'image ne peut pas avoir de faille demain. La mise à jour de la version et `apk upgrade` corrigent le présent. Les trois jobs passent : `securite-code`, `build-scan-push` et `update-gitops`.
+
+
+### Question 15
+
+_Qu'est-ce qu'un SBOM ? Téléchargez l'artefact et ouvrez-le : que contient-il ? Le jour où une faille critique est annoncée dans une bibliothèque (cherchez « Log4Shell », décembre 2021), à quelle question le SBOM de chaque image répond-il en quelques secondes ?_
+
+![Q15 — le SBOM du front (CycloneDX)](captures/tp3/p2-q15-sbom.png)
+
+Un **SBOM** (Software Bill of Materials) est l'**inventaire** de tout ce que contient une image : chaque composant avec son nom, sa version et son identifiant `purl`. C'est la liste d'ingrédients d'un produit.
+
+Celui de `sbom-front-sha-2959ff4` est au format **CycloneDX 1.7** (JSON), avec **22 composants** : les paquets Alpine (`alpine-baselayout`, `apk-tools`, `alpine-keys`, …) et `nginx 1.31.7-r1`.
+
+Le jour de **Log4Shell** (faille critique dans la bibliothèque Java log4j, décembre 2021), tout le monde s'est demandé : « **est-ce que j'utilise log4j, et dans quelles versions, dans lesquelles de mes images ?** » Avec un SBOM par image, on interroge les inventaires (un `grep` ou `jq`) et on a la réponse en quelques secondes, sans ré-ouvrir ni reconstruire chaque image.
+
+Le rapport Trivy complet de l'image est aussi dans l'onglet **Security → Code scanning** du dépôt (30 alertes visibles par l'API au moment de la vérification).
+
+
+### Question 16
+
+_Deux pods front coexistent. Lequel est prêt, lequel ne l'est pas, et pourquoi ? Pourquoi le site répond-il quand même ? Qu'est-ce que cela vous apprend sur le « contrat » entre une image et son manifest ?_
+
+![Q16 — deux pods front en dev](captures/tp3/p2-q16-pods-front.png)
+
+Le pod avec l'**ancienne** image (`sha-1a19972`) est **prêt** (1/1). Le pod avec la **nouvelle** image (`sha-2959ff4`) ne l'est pas (0/1). Sa sonde de readiness interroge le port 80, alors que le nouveau nginx écoute sur 8080 :
+
+```
+Warning  Unhealthy  Readiness probe failed: Get "http://10.244.0.38:80/": dial tcp 10.244.0.38:80: connect: connection refused
+```
+
+**Le site répond (200)** parce que le déploiement est une mise à jour progressive : Kubernetes garde l'ancien pod tant que le nouveau n'est pas prêt, et le Service n'envoie du trafic qu'aux pods prêts.
+
+**Le contrat :** une image et son manifest sont liés (port d'écoute, utilisateur, chemin de santé). Si l'un change sans l'autre, le contrat est rompu et le déploiement ne se termine jamais. Ici, c'est la sonde de readiness et la mise à jour progressive qui ont évité une panne. Les deux fichiers doivent évoluer ensemble.
+
+
+### Question 17
+
+_Dans `40-front.yaml`, le port du Service (`port: 80`) n'a pas changé, seul `targetPort` passe à 8080. Pourquoi est-ce suffisant, et pourquoi est-ce préférable ? Que se serait-il passé en prod si l'on avait fusionné ce manifest sans promouvoir l'image dans la même pull request ?_
+
+![Q17 — le diff de la pull request](captures/tp3/p2-q17-diff-pr.png)
+
+![Q17 — après la fusion de la pull request](captures/tp3/p2-q17-apres-merge.png)
+
+**Suffisant :** le `port` est ce que voient les **clients** du Service (le NodePort, les autres pods). Le `targetPort` est le port du **conteneur** vers lequel le Service redirige. Changer `targetPort` suffit donc à suivre le nouveau port de nginx.
+
+**Préférable :** le port 80 du Service est l'interface **stable** vers l'extérieur. Seul le détail interne change : aucun client, aucune configuration (gateway, NodePort, kind) n'a à être modifié.
+
+**Sans promouvoir l'image en prod :** la prod tournait encore avec l'image `staybook-front:v1` (nginx root, port 80). Le manifest fusionné aurait envoyé le trafic du Service vers le port 8080, que cette image n'écoute pas : **connexion refusée, donc panne de la prod** (d'après le fonctionnement du Service, que je n'ai pas reproduit). Les nouveaux pods, eux, n'auraient jamais été prêts à cause de la sonde sur 8080. C'est pour cela que le changement de la base (dev et prod) et la promotion de l'image sont livrés **dans la même pull request**.
+
+Après la fusion (PR #2), dev et prod tournent avec `sha-2959ff4` et répondent en 200.
+
+
+### Question 18
+
+_Quelles informations le fichier impose-t-il pour chaque faille ignorée, et pourquoi une date d'expiration ? Qui, dans une équipe, devrait avoir le droit de modifier ce fichier (indice : `CODEOWNERS`, TP 2 question 21) ? Quelle différence entre « ignorer une faille » et « accepter un risque » ?_
+
+![Q18 — le fichier .trivyignore](captures/tp3/p2-q18-trivyignore.png)
+
+**Pour chaque faille :** le fichier impose **qui a décidé et pourquoi** elle ne nous concerne pas (ou pourquoi on ne peut pas la corriger), en commentaire, et une **date d'expiration** (`exp:AAAA-MM-JJ`) sur la ligne de l'identifiant CVE.
+
+**Pourquoi une date d'expiration :** une acceptation vaut pour un moment donné. Un correctif peut sortir, une exploitation peut être publiée, ou notre usage peut changer. Passé cette date, Trivy signale de nouveau la faille et la CI redevient rouge : on est **obligé de réexaminer** la décision, au lieu de laisser une exception s'oublier pour toujours.
+
+**Qui peut modifier ce fichier :** pas n'importe quel développeur dont le pipeline est rouge. Il faut le protéger par un **`CODEOWNERS`** (revue obligatoire de l'équipe sécurité ou de la plateforme), avec la protection de branche vue au TP 2 (Q21). Sinon, la barrière peut être contournée par celui qu'elle gêne.
+
+**Ignorer ou accepter un risque :** *ignorer* est un geste technique, qui fait taire l'outil. *Accepter un risque* est une **décision** prise par quelqu'un qui en a l'autorité, après avoir évalué l'impact et la probabilité, avec un responsable, des mesures de réduction éventuelles et une échéance. La ligne dans `.trivyignore` n'est que la trace technique de cette décision : sans la décision derrière, c'est juste une alerte cachée.
