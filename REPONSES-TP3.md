@@ -550,3 +550,71 @@ _Kubernetes propose lui-même deux mécanismes proches : Pod Security Admission 
 Historique des commits de `staybook-gitops` à la fin de la partie 3 (Kyverno, règles, mutation, services durcis, mode Deny) :
 
 ![Partie 3 — historique de staybook-gitops sur GitHub](captures/tp3/p3-gh-3-commits-gitops.png)
+
+
+## Partie 4 — Les mêmes règles, avant le cluster
+
+### Question 30
+
+_Quelles sont les trois vérifications du workflow ? La deuxième exécute Kyverno sans cluster : sur quels fichiers, produits comment ? Pourquoi est-il essentiel que ce soient les fichiers du dossier `policies/` du dépôt, et non une copie ?_
+
+![Q30 — le workflow policy-check et son premier run](captures/tp3/p4-q30-policy-check-vert.png)
+
+![Q30 — le journal des trois vérifications](captures/tp3/p4-q30-journal-des-3-verifications.png)
+
+![Q30 — GitHub Actions, run vert sur main](captures/tp3/p4-q30-gh-actions-policy-check.png)
+
+Le workflow `policy-check` s'exécute à chaque pull request, à chaque push sur `main` et à la demande. Son unique job enchaîne trois vérifications :
+1. **Rendu Kustomize** de `overlays/dev` et `overlays/prod` (`kubectl kustomize`) : un YAML cassé ou un patch invalide arrête le contrôle ici. On obtient 16 objets pour chaque environnement ;
+2. **Règles Kyverno hors ligne** : `kyverno apply` (conteneur `kyverno-cli` v1.20.0) rejoue les règles sur les manifests rendus. Résultat sur la branche principale : « Applying 4 policy rule(s) to 16 resource(s)… **pass: 12, fail: 0** » pour chaque environnement ;
+3. **Trivy** (`trivy config --severity HIGH,CRITICAL rendu/`) : recherche les mauvaises configurations dans les manifests rendus. Cette étape est **informative** : elle n'a pas de code de sortie bloquant.
+
+**Fichiers de la deuxième vérification :** les **manifests rendus par Kustomize** à l'étape 1 (`rendu/dev.yaml` et `rendu/prod.yaml`), c'est-à-dire ce qu'Argo CD enverrait réellement au cluster. Les règles viennent du dossier `policies/` du dépôt, en excluant les `ImageValidatingPolicy` (la vérification de signature a besoin du registre et reste le travail du cluster).
+
+**Pourquoi `policies/` du dépôt et pas une copie :** c'est la **source de vérité**, celle qu'Argo CD déploie dans le cluster. Une copie finirait par diverger : la CI validerait avec d'anciennes règles, et un manifest accepté en pull request pourrait être refusé par le cluster, ou l'inverse. Avec les mêmes fichiers, « vert en pull request » veut dire « accepté par le cluster ». Une pull request qui modifie une règle est aussi contrôlée avec sa propre version de la règle : il faut donc protéger `policies/` par une revue obligatoire (voir la Q32).
+
+
+### Question 31
+
+_Quel message affiche le contrôle, pour quel objet ? À quel moment cette erreur aurait-elle été détectée au TP 2 ? Et en partie 3.6 de ce TP ? Classez les trois moments du plus coûteux au moins coûteux. C'est ce qu'on appelle shift left : expliquez l'expression._
+
+![Q31 — la promotion latest : le diff et le contrôle rouge](captures/tp3/p4-q31-controle-rouge.png)
+
+![Q31 — la pull request #3 sur GitHub](captures/tp3/p4-q31-gh-pr3-controle-rouge.png)
+
+Le contrôle de la pull request #3 (`promote(prod): front latest`) est **rouge**. Le rendu de dev passe (« pass: 12, fail: 0 ») mais celui de prod échoue :
+
+```
+policy disallow-latest-tag -> resource staybook-prod/Deployment/front failed:
+1 - validation Le tag « latest » est interdit : donnez une version précise.
+pass: 11, fail: 1, warn: 0, error: 0, skip: 0
+```
+
+L'objet fautif est le **Deployment `front` de `staybook-prod`** (la règle s'applique au Deployment grâce à l'autogen). L'étape se termine avec le code de sortie 1.
+
+**Quand l'erreur aurait été détectée :**
+- **Au TP 2 :** par aucun contrôle automatique. La modification aurait été fusionnée puis déployée par Argo CD, et l'erreur ne se serait vue qu'en production (l'image `latest` n'existe pas dans notre registre, donc le nouveau déploiement n'aurait pas abouti) ;
+- **En partie 3.6 :** après la fusion, quand Argo CD tente de synchroniser : Kyverno **refuse** l'objet, le cluster est protégé, mais le dépôt est déjà faux et la synchronisation reste en échec ;
+- **Dans la pull request :** avant la fusion, le dépôt n'est jamais devenu faux.
+
+**Du plus coûteux au moins coûteux :** TP 2 (en production, sans filet) > partie 3.6 (dans le cluster, après la fusion) > pull request (avant la fusion).
+
+**Shift left :** « décaler vers la gauche » : déplacer les contrôles le plus tôt possible dans la chaîne de livraison (si on la dessine de gauche à droite : code, pull request, build, cluster, production). Plus une erreur est trouvée tôt, moins elle coûte à corriger : le retour est immédiat, avant que quiconque en dépende.
+
+
+### Question 32
+
+_Le contrôle est rouge, mais le bouton Merge reste cliquable. Quel réglage GitHub le rend bloquant (indice : branch protection, required status checks) ? Avec les réponses aux questions 21 et 34 du TP 2, listez tout ce qu'il faudrait activer sur la branche `main` de ce dépôt pour qu'aucun changement n'arrive en prod sans relecture ni contrôle._
+
+Un contrôle rouge n'est qu'une information tant que rien ne l'oblige. Le réglage qui le rend bloquant est la **protection de branche** (ou un *ruleset*) sur `main`, avec **« Require status checks to pass before merging »** : on y sélectionne le contrôle `Rendu Kustomize, règles Kyverno, scan Trivy`. Le bouton Merge est alors désactivé tant qu'il n'est pas vert.
+
+**Ce qu'il faudrait activer sur `main` :**
+1. **Pull request obligatoire** avant toute fusion, donc pas de push direct ;
+2. **Au moins une approbation**, avec invalidation des approbations quand de nouveaux commits arrivent ;
+3. **Contrôle `policy-check` obligatoire** (required status check), avec « branche à jour avant fusion » ;
+4. **`CODEOWNERS`** sur `overlays/prod/` pour que les responsables de la prod approuvent (TP 2, Q21 et Q34), avec « Require review from Code Owners » ;
+5. **`CODEOWNERS` aussi sur `policies/` et `.github/workflows/`** : la pull request est contrôlée avec ses propres règles, donc quelqu'un pourrait affaiblir la règle et le workflow dans la même pull request pour la faire passer ;
+6. **Une exception pour la CI** : le compte `staybook-ci` doit pouvoir pousser sur `main` seulement pour `overlays/dev` (liste de contournement ou pull request fusionnée automatiquement), pas pour la prod ;
+7. **Pas de force-push ni de suppression** de `main`, et **appliquer ces règles aussi aux administrateurs** (sinon n'importe quel propriétaire du dépôt peut contourner).
+
+Je n'ai pas activé ces réglages sur le dépôt : ils ne sont pas demandés par le sujet, et la CI doit pouvoir continuer à pousser en dev.
