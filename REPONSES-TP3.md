@@ -325,3 +325,197 @@ _Quelles informations le fichier impose-t-il pour chaque faille ignorée, et pou
 **Qui peut modifier ce fichier :** pas n'importe quel développeur dont le pipeline est rouge. Il faut le protéger par un **`CODEOWNERS`** (revue obligatoire de l'équipe sécurité ou de la plateforme), avec la protection de branche vue au TP 2 (Q21). Sinon, la barrière peut être contournée par celui qu'elle gêne.
 
 **Ignorer ou accepter un risque :** *ignorer* est un geste technique, qui fait taire l'outil. *Accepter un risque* est une **décision** prise par quelqu'un qui en a l'autorité, après avoir évalué l'impact et la probabilité, avec un responsable, des mesures de réduction éventuelles et une échéance. La ligne dans `.trivyignore` n'est que la trace technique de cette décision : sans la décision derrière, c'est juste une alerte cachée.
+
+
+## Étape 3 — Un cluster qui sait dire non
+
+### Question 19
+
+_Quel est l'état de l'Application `kyverno` ? Recopiez les deux conditions. Qui refuse, et grâce à quel objet ? (Vous avez déjà vu ce refus : TP 2, question 20.) Pourquoi est-ce une bonne nouvelle que l'ajout d'un outil qui aura tous les droits sur l'admission demande une modification explicite ?_
+
+![Q19 — l'Application kyverno est refusée](captures/tp3/p3-q19-kyverno-refuse.png)
+
+L'Application `kyverno` est en **Sync Status Unknown** et **Health Status Unknown** : rien n'est déployé. Ses deux conditions :
+
+```
+InvalidSpecError: application destination server 'https://kubernetes.default.svc' and namespace 'kyverno' do not match any of the allowed destinations in project 'platform'
+InvalidSpecError: application repo https://kyverno.github.io/kyverno is not permitted in project 'platform'
+```
+
+**Qui refuse :** **Argo CD**, grâce à l'objet **`AppProject` `platform`**, qui liste les dépôts sources (`sourceRepos`) et les destinations autorisées. Ni le dépôt Helm de Kyverno, ni le namespace `kyverno`, n'y figuraient. C'est le même mécanisme qu'à la Q20 du TP 2.
+
+**Pourquoi c'est une bonne nouvelle :** Kyverno peut accepter, modifier ou refuser n'importe quel objet du cluster : il aura un pouvoir considérable. Qu'il ne puisse pas s'installer « par inadvertance », et qu'il faille une **modification explicite du projet**, relue en pull request, garantit que quelqu'un a décidé en connaissance de cause d'y faire confiance (ce dépôt, cette version, ce namespace). Un projet qui accepterait tout n'offrirait aucune protection.
+
+
+### Question 20
+
+_Dans `40-kyverno.yaml` : pourquoi `ServerSideApply=true` ? (Rappelez-vous `kubectl apply -k argocd-install --server-side`.) Combien de contrôleurs Kyverno installe-t-il, et que fait chacun d'après son nom ? Kyverno est maintenant sur le chemin de toutes les créations d'objets : que se passerait-il pour le cluster si ses pods étaient arrêtés ? Cherchez `failurePolicy` dans la documentation._
+
+Après correction du projet `platform` (ajout du dépôt `https://kyverno.github.io/kyverno` et du namespace `kyverno`), l'Application passe **Synced / Healthy** (`Synced to 3.10.0`) en deux ou trois minutes :
+
+![Q20 — Kyverno installé : pods et CRD](captures/tp3/p3-q20-kyverno-installe.png)
+
+**`ServerSideApply=true` :** les CRD de Kyverno sont très volumineuses. Un `apply` classique (côté client) copie l'objet entier dans l'annotation `kubectl.kubernetes.io/last-applied-configuration`, limitée à 256 Ko : l'application échouerait. Avec le server-side apply, c'est l'API server qui suit les champs, sans cette annotation. C'est la raison de l'option `--server-side` utilisée pour installer Argo CD.
+
+**Contrôleurs installés (4 permanents, plus une tâche ponctuelle `kyverno-migrate-resources`) :**
+- **`admission-controller`** : le webhook d'admission, qui valide, modifie et vérifie les objets à leur création ;
+- **`background-controller`** : traitements en arrière-plan sur ce qui existe déjà (règles de génération, mutation d'objets existants) ;
+- **`cleanup-controller`** : exécute les règles de nettoyage (suppression d'objets selon des conditions) ;
+- **`reports-controller`** : produit les rapports de conformité (`PolicyReport`).
+
+**Si les pods Kyverno étaient arrêtés :** cela dépend de la `failurePolicy` des webhooks. Ici elle vaut **`Fail`** :
+
+![Q20 — failurePolicy des webhooks de Kyverno](captures/tp3/p3-q20-failurepolicy.png)
+
+Avec `Fail`, l'API server **refuse** toute requête que le webhook ne peut pas examiner (« fail closed »). Dès que des règles sont déployées, la création et la mise à jour des pods et des workloads dans `staybook-dev` et `staybook-prod` seraient donc bloquées : plus de déploiement, plus de remplacement d'un pod mort. Les pods déjà en cours d'exécution continueraient de tourner. Avec `Ignore`, ce serait l'inverse : le cluster resterait utilisable, mais sans aucun contrôle pendant la panne (« fail open »). C'est un compromis entre sécurité et disponibilité.
+
+
+### Question 21
+
+_Dans une règle, repérez : à quels objets elle s'applique (`matchConstraints`), dans quels namespaces, ce qu'elle vérifie (`validations`), et ce qu'elle fait en cas d'échec (`validationActions`). Dans quel langage sont écrites les expressions ? Pourquoi `kube-system`, `argocd` et `concierge` ne sont-ils pas concernés, et est-ce un choix défendable ?_
+
+![Q21 — la règle disallow-latest-tag](captures/tp3/p3-q21-regle-latest.png)
+
+Dans `disallow-latest-tag` :
+- **Objets visés** (`matchConstraints.resourceRules`) : les **pods** (`resources: [pods]`), à la création et à la mise à jour ;
+- **Namespaces** (`namespaceSelector`) : seulement `staybook-dev` et `staybook-prod` ;
+- **Ce qu'elle vérifie** (`validations`) : deux expressions : chaque image porte un tag ou un digest (`contains(':') || contains('@')`), et aucune image ne se termine par `:latest`, chacune avec son `message` en français ;
+- **En cas d'échec** (`validationActions`) : `[Audit]` au départ (on enregistre dans un rapport sans bloquer), `[Deny]` après la partie 3.6.
+
+Les expressions sont écrites en **CEL** (Common Expression Language), le langage d'expression de Kubernetes. La règle active aussi `evaluation.background.enabled: true` pour évaluer ce qui tourne déjà.
+
+**Pourquoi `kube-system`, `argocd` et `concierge` ne sont pas concernés :** parce que `namespaceSelector` ne liste que les deux namespaces StayBook. C'est défendable pour `kube-system` (composants système qui ont besoin de privilèges, qu'on ne veut surtout pas casser) et pour `argocd` (images tierces, que nous ne maîtrisons pas). C'est plus discutable pour `concierge` : ce sont nos propres services, mais avec des images tierces (Ollama, Qdrant) qui tournent en root. On a choisi de commencer par le périmètre qu'on contrôle, en élargissant ensuite. Ce n'est pas un état définitif.
+
+
+### Question 22
+
+_D'après les rapports : quelles règles échouent, sur quels objets, en dev et en prod ? Rien n'a été bloqué ni redémarré : à quoi sert alors le mode Audit ? Pourquoi une entreprise ne commence-t-elle jamais par le mode bloquant ?_
+
+![Q22 — les rapports en mode Audit](captures/tp3/p3-q22-rapports.png)
+
+Trois règles sont `READY: true`. D'après les rapports :
+- **`disallow-latest-tag`** : aucune faute, tous les tags sont explicites ;
+- **`require-requests-limits`** : échoue sur les **PostgreSQL** (2 pods et 2 StatefulSet par environnement), qui n'ont pas de `resources` ;
+- **`require-run-as-nonroot`** : échoue sur **tous les pods** : 6 en dev (front, gateway, hotels, reservations et les 2 PostgreSQL) et 10 en prod.
+
+**À quoi sert l'Audit :** à **mesurer l'écart** entre l'existant et les règles, sans rien casser : on voit ce qui est en faute, on prévoit les corrections et on vérifie qu'elles marchent avant d'interdire.
+
+**Pourquoi jamais le mode bloquant d'abord :** les règles s'appliquent aussi aux mises à jour et aux remplacements de pods. Activées en `Deny` sur un cluster non conforme, elles refuseraient la recréation de pods existants : une panne de production causée par la règle elle-même. On commence en Audit, on corrige, puis on bloque.
+
+
+### Question 23
+
+_La règle `require-requests-limits` vise les pods, mais les rapports mentionnent aussi des `Deployment` et des `StatefulSet`. Cherchez « autogen » dans la documentation de Kyverno. Quel est l'intérêt de vérifier le Deployment plutôt que d'attendre le pod ?_
+
+Les rapports listent des `Deployment`, des `ReplicaSet` et des `StatefulSet` (voir la capture de la Q22) : Kyverno **génère automatiquement** (`autogen`) des règles équivalentes pour les contrôleurs de pods à partir d'une règle écrite pour les pods.
+
+**L'intérêt :** un Deployment dont le modèle de pod viole la règle est refusé **dès sa création**, au moment du `kubectl apply` ou de la synchronisation d'Argo CD, avec un message clair pour la personne qui déploie. Si on attendait le pod, le Deployment serait accepté, et seul le ReplicaSet échouerait ensuite à créer ses pods, avec une erreur dans les événements, que personne ne regarde.
+
+La règle `require-run-as-nonroot`, elle, désactive l'autogen (`controllers: []`) : c'est la plateforme qui pose ces réglages sur le **pod** (règle de mutation suivante), pas dans les Deployments.
+
+
+### Question 24
+
+_Le nouveau pod ne démarre pas : recopiez le message. Qui refuse : Kyverno, Argo CD ou le kubelet ? Comparez le `securityContext` du pod et celui du Deployment : qui l'a ajouté, et où ? Le site répond-il encore, et pourquoi ?_
+
+![Q24 — la règle de mutation et le nouveau pod en erreur](captures/tp3/p3-q24-mutation.png)
+
+![Q24 — message du kubelet et securityContext du pod](captures/tp3/p3-q24-message-et-securitycontext.png)
+
+Après `rollout restart`, le nouveau pod du gateway est en **`CreateContainerConfigError`** :
+
+```
+Error: container has runAsNonRoot and image will run as root (pod: "gateway-ccb7dc896-59r98_staybook-dev(…)", container: gateway)
+```
+
+**Qui refuse :** le **kubelet**, au démarrage du conteneur. Ni Kyverno (qui a accepté et même modifié le pod) ni Argo CD (qui n'intervient pas à ce niveau). Le kubelet constate que l'image `staybook-gateway:v1` tournerait en root alors que `runAsNonRoot: true` est demandé.
+
+**Qui a ajouté le `securityContext` :** la **mutation Kyverno `harden-pods`**, à l'admission, **sur le pod** : `runAsNonRoot: true` et `seccompProfile: RuntimeDefault` au niveau du pod, `allowPrivilegeEscalation: false` sur le conteneur. Celui du **Deployment** est resté vide (`{}`) : Argo CD ne voit donc aucun écart avec Git.
+
+**Le site répond encore** (`/api/hotels` renvoie 200) : l'ancien pod, déjà prêt, reste en service tant que le nouveau n'est pas prêt (mise à jour progressive).
+
+
+### Question 25
+
+_La plateforme peut imposer « pas de root ». Peut-elle faire en sorte que votre image fonctionne sans root ? À qui revient ce travail ? Formulez le partage des responsabilités entre l'équipe plateforme et les développeurs._
+
+**Non.** La plateforme peut **exiger** et **poser** des réglages (`runAsNonRoot`, pas d'élévation de privilèges), mais pas **rendre l'application compatible** : un utilisateur non privilégié dans l'image, des fichiers lisibles par cet utilisateur, un port supérieur à 1024, des dossiers en écriture. Ce travail revient aux **développeurs**, dans le Dockerfile. L'exemple du gateway le montre : la mutation ajoute la contrainte, mais l'image `v1` ne peut pas la satisfaire.
+
+**Partage :**
+- **Plateforme** : fixe les garde-fous (règles Kyverno), pose les réglages par défaut, publie des messages d'erreur clairs et mesure la conformité ;
+- **Développeurs** : livrent des images et des manifests conformes (`USER` numérique, port 8080, ressources déclarées) et corrigent ce que les rapports remontent.
+
+
+## Partie 3.5 — Des images qui tournent sans root
+
+![Argo CD — liste des Applications avec Kyverno et policies](captures/tp3/p3-argocd-1-applications.png)
+
+![Argo CD — l'Application kyverno](captures/tp3/p3-argocd-2-kyverno.png)
+
+### Question 26
+
+_Le push dans `staybook-src` n'a déclenché aucun pipeline : pourquoi ? (Relisez le bloc `on:` du workflow.) Les images v2 des services Node ont donc été construites sur votre machine, sans scan : est-ce satisfaisant ? Que faudrait-il ajouter pour que ces quatre services aient le même traitement que le front ?_
+
+![Q26 — le diff du Dockerfile du gateway](captures/tp3/p3-q26-diff-gateway.png)
+
+![Q26 — aucun pipeline déclenché par le push](captures/tp3/p3-q26-pas-de-pipeline.png)
+
+Le bloc `on: push` du workflow est limité par `paths:` à `front/**`, `.trivyignore` et au fichier du workflow. Mes modifications portaient sur `gateway/`, `hotels-service/`, `reservations-service/` et `rag-service/` : aucun chemin ne correspond, le workflow ne démarre pas (la liste des runs n'a pas changé).
+
+**Ce n'est pas satisfaisant :** les images `v2` sont construites sur ma machine et chargées directement dans kind. Elles n'ont eu ni scan Trivy, ni SBOM, ni signature, et personne ne peut vérifier d'où elles viennent ni les reconstruire à l'identique.
+
+**Pour leur donner le même traitement :** un workflow à **matrice** (`strategy.matrix.service`) sur les quatre services, avec un filtre `paths` pour chacun ; construire, scanner, publier, générer le SBOM et signer comme pour le front, puis écrire les tags dans le dépôt GitOps. Au préalable, commiter un `package-lock.json` et remplacer `npm install` par `npm ci` (voir la Q8).
+
+
+### Question 27
+
+_Dans le manifest PostgreSQL, trois choses ont changé : `runAsUser: 70`, la variable `PGDATA`, le bloc `resources`. À quoi sert chacune ? PostgreSQL a redémarré avec un nouveau répertoire de données : que sont devenues les réservations que vous aviez pu créer ? Qu'aurait-il fallu faire sur une vraie base ?_
+
+![Q27 — le diff du manifest PostgreSQL](captures/tp3/p3-q27-diff-postgres.png)
+
+![Q27 — pods non-root, rapports vides](captures/tp3/p3-q27-pods-nonroot.png)
+
+- **`runAsUser: 70`** (avec `runAsGroup` et `fsGroup`) : PostgreSQL démarre **directement** sous l'utilisateur `postgres` (UID 70 dans l'image Alpine). Normalement l'image démarre en root puis abandonne ses droits : cela n'est plus permis. `fsGroup` donne au groupe 70 l'accès au volume.
+- **`PGDATA`** : le répertoire de données devient un **sous-dossier** du volume (`…/data/pgdata`) que l'utilisateur `postgres` peut créer lui-même. La racine du volume appartient à root et `initdb` exige un dossier vide qui lui appartienne.
+- **`resources`** : requests et limits que la règle `require-requests-limits` exige. Les requests aident le scheduler à placer le pod ; la limite mémoire empêche une base de dévorer celle du nœud.
+
+Après le redéploiement, les pods tournent bien en non-root (`uid=1000(node)` pour le gateway, `uid=70(postgres)` pour PostgreSQL), et le rapport en échec est vide (seul l'en-tête s'affiche).
+
+**Les réservations :** avec un nouveau `PGDATA`, PostgreSQL repart d'une base **vide** : les anciennes données restent sur le volume, mais dans l'ancien emplacement, que la base ne lit plus. Dans mon cluster, recréé en partie 0, il n'y en avait pas encore : rien n'a été perdu ici. Sur une vraie base, il faudrait **sauvegarder** (`pg_dump`) avant, puis restaurer dans le nouvel emplacement, ou déplacer les fichiers dans `pgdata` avec les bons propriétaires (via un `initContainer` ou une tâche de migration), et tester sur une copie.
+
+Après la mutation, les pods front ont été redémarrés, car ils avaient été créés avant elle.
+
+
+## Partie 3.6 — Interdire
+
+### Question 28
+
+_Pour chacune des trois commandes : acceptée ou refusée, par quelle(s) règle(s), avec quel message ? Pourquoi la troisième passe-t-elle ? Les messages sont en français et disent quoi faire : qui les a écrits, et pourquoi est-ce important pour celui qui reçoit le refus ?_
+
+![Argo CD — l'Application policies en mode Deny](captures/tp3/p3-argocd-3-policies.png)
+
+![Q28 — les trois règles en Deny et les trois commandes](captures/tp3/p3-q28-deny.png)
+
+1. `kubectl -n staybook-dev run test-latest --image=nginx:latest` : **refusée**, par **deux règles** : `require-requests-limits` (« Chaque conteneur doit déclarer resources.requests.cpu et resources.requests.memory. ») et `disallow-latest-tag` (« Le tag « latest » est interdit : donnez une version précise. ») ;
+2. `kubectl -n staybook-dev create deployment test-sans-limites --image=nginx:1.31` : **refusée**, par `require-requests-limits` (même message) : le tag est correct, mais il n'y a pas de `resources`. La règle s'applique au Deployment grâce à l'autogen ;
+3. `kubectl -n default run test-ailleurs --image=nginx:latest` : **acceptée**.
+
+**Pourquoi la troisième passe :** les règles ne visent que `staybook-dev` et `staybook-prod` (`namespaceSelector`) ; `default` est hors périmètre. Je l'ai supprimée juste après.
+
+**Qui a écrit les messages :** l'auteur de la règle, c'est-à-dire l'équipe plateforme, dans le champ `message:` de chaque validation du fichier YAML. C'est important pour celui qui reçoit le refus : le message lui dit **ce qui ne va pas et quoi faire** (« donnez une version précise ») au lieu d'une erreur technique. Il peut corriger tout seul, sans ouvrir de ticket.
+
+
+### Question 29
+
+_Kubernetes propose lui-même deux mécanismes proches : Pod Security Admission (un label sur le namespace) et ValidatingAdmissionPolicy. Cherchez ce que fait chacun. Qu'apporte Kyverno en plus (au moins trois choses vues dans cette partie) ?_
+
+- **Pod Security Admission (PSA)** : un mécanisme intégré, activé par un **label sur le namespace**, qui applique l'un des trois profils fixes des Pod Security Standards (`privileged`, `baseline`, `restricted`) en mode `enforce`, `audit` ou `warn`. Il ne porte que sur les pods et n'est pas personnalisable.
+- **ValidatingAdmissionPolicy** : des règles de **validation** écrites en CEL, intégrées à l'API server (sans webhook). Elles peuvent refuser, mais pas modifier un objet.
+
+**Ce qu'apporte Kyverno, vu dans cette partie :**
+1. la **mutation** : `harden-pods` ajoute le `securityContext` sans que les développeurs aient à l'écrire ;
+2. les **rapports de conformité** (`PolicyReport`) et l'évaluation en arrière-plan de l'existant, qui rendent possible la progression Audit puis Deny ;
+3. l'**autogen** : une règle écrite pour les pods vaut aussi pour les Deployment et StatefulSet ;
+4. des **messages personnalisés** en français, qui disent quoi faire ;
+5. la **vérification des signatures d'images** (partie 5), que ni PSA ni ValidatingAdmissionPolicy ne savent faire ;
+6. des règles gérées comme du code (YAML dans Git, déployé par Argo CD).
