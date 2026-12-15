@@ -52,3 +52,24 @@ _Sur quoi la synchronisation était-elle bloquée (indice : les sync waves du TP
 **Pourquoi un nouveau commit ne suffisait pas :** une opération en cours continue d'attendre sa révision de départ. Un nouveau commit ne l'interrompt pas, et la synchronisation automatique ne démarre une nouvelle opération qu'une fois la précédente terminée. Il faut `argocd app terminate-op` pour l'arrêter : Argo CD repart alors de zéro, avec les secrets rechiffrés. Après la commande, les deux applications sont revenues Synced / Healthy en environ une minute. Dans la deuxième capture, le second `terminate-op` répond « No operation is in progress » : les opérations avaient déjà été terminées une première fois juste avant.
 
 **En production :** taper les commandes prend quelques secondes. Le plus long est de **comprendre** : rien n'est en erreur, l'application reste « Progressing » sans message évident, et il faut penser à regarder l'opération, les StatefulSet, les pods puis les SealedSecrets pour remonter à la cause. Sans cette démarche, la panne dure tant que personne n'a trouvé, bien plus que le temps de saisie.
+
+
+### Vérification dans l'interface Argo CD (fin de la partie 0)
+
+Une fois les secrets rechiffrés et l'opération bloquée terminée, l'interface web (http://localhost:8080) confirme que tout est revenu.
+
+Les cinq Applications (`concierge`, `root`, `sealed-secrets`, `staybook-dev`, `staybook-prod`) sont **Synced** et **Healthy** :
+
+![Argo CD — liste des Applications](captures/tp3/p0-argocd-1-applications.png)
+
+`staybook-dev` : synchronisé sur le dernier commit du dépôt, tous les objets sont sains, les SealedSecrets sont déchiffrés :
+
+![Argo CD — staybook-dev](captures/tp3/p0-argocd-2-staybook-dev.png)
+
+`staybook-prod` :
+
+![Argo CD — staybook-prod](captures/tp3/p0-argocd-3-staybook-prod.png)
+
+`root`, l'Application racine qui crée toutes les autres :
+
+![Argo CD — root](captures/tp3/p0-argocd-4-root.png)
