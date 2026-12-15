@@ -606,6 +606,12 @@ L'objet fautif est le **Deployment `front` de `staybook-prod`** (la règle s'app
 
 _Le contrôle est rouge, mais le bouton Merge reste cliquable. Quel réglage GitHub le rend bloquant (indice : branch protection, required status checks) ? Avec les réponses aux questions 21 et 34 du TP 2, listez tout ce qu'il faudrait activer sur la branche `main` de ce dépôt pour qu'aucun changement n'arrive en prod sans relecture ni contrôle._
 
+![Q32 — contrôle en échec, mais le bouton Merge reste actif](captures/tp3/p4-q32-pr3-merge-cliquable.png)
+
+Sur la pull request #3, GitHub affiche « All checks have failed » (le contrôle `policy-check` échoue après 12 s), et pourtant le bouton **Merge pull request** reste cliquable. Les réglages de protection de branche du dépôt sont d'ailleurs vides : aucune règle n'est listée.
+
+![Q32 — réglages de protection de branche de staybook-gitops](captures/tp3/p4-q32-protection-de-branche.png)
+
 Un contrôle rouge n'est qu'une information tant que rien ne l'oblige. Le réglage qui le rend bloquant est la **protection de branche** (ou un *ruleset*) sur `main`, avec **« Require status checks to pass before merging »** : on y sélectionne le contrôle `Rendu Kustomize, règles Kyverno, scan Trivy`. Le bouton Merge est alors désactivé tant qu'il n'est pas vert.
 
 **Ce qu'il faudrait activer sur `main` :**
@@ -618,3 +624,7 @@ Un contrôle rouge n'est qu'une information tant que rien ne l'oblige. Le régla
 7. **Pas de force-push ni de suppression** de `main`, et **appliquer ces règles aussi aux administrateurs** (sinon n'importe quel propriétaire du dépôt peut contourner).
 
 Je n'ai pas activé ces réglages sur le dépôt : ils ne sont pas demandés par le sujet, et la CI doit pouvoir continuer à pousser en dev.
+
+Comme demandé, la pull request #3 a été **fermée sans être fusionnée** et la branche `test-latest` supprimée (en local et sur GitHub). `main` est resté inchangé : `overlays/prod` garde `newTag: sha-2959ff4`.
+
+![Q32 — la pull request #3 fermée sans fusion](captures/tp3/p4-q32-gh-pr3-fermee.png)
