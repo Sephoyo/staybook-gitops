@@ -179,6 +179,10 @@ Un **tag Git** (`v4`, `v7.0.1`) est une **étiquette mobile** qui pointe vers un
 
 **Un SHA aurait protégé :** un identifiant de commit est le **hachage de son contenu**, on ne peut pas le déplacer. Un dépôt épinglé sur `@3d3c42e5…` continuait d'exécuter exactement le code relu, et pas le commit malveillant. Le commentaire `# v7.0.1` est là pour que l'humain s'y retrouve.
 
+Ces lignes (`uses: …@SHA`, `permissions: {}`) sont visibles dans la capture de la Q9 :
+
+![Q10 — actions épinglées par SHA et permissions: {}](captures/tp3/p2-q9-q10-workflow.png)
+
 **`permissions: {}`** retire **tous les droits** du `GITHUB_TOKEN` par défaut. Chaque job doit ensuite demander explicitement ce dont il a besoin (`contents: read`, `packages: write`, `id-token: write`…). Une action compromise ne peut ainsi utiliser que les droits strictement nécessaires à son job.
 
 
@@ -303,6 +307,12 @@ L'historique de `staybook-gitops` : le commit `ci(dev)` de la CI (`staybook-ci`)
 
 ![Q17 — historique du dépôt staybook-gitops](captures/tp3/p2-gh-8-commits-gitops.png)
 
+Dans l'interface d'Argo CD, `staybook-prod` et `staybook-dev` sont Synced et Healthy (captures prises plus tard, à la fin de la partie 3 : on y voit donc aussi les commits de cette partie) :
+
+![Q17 — Argo CD, staybook-prod](captures/tp3/p2-argocd-1-staybook-prod.png)
+
+![Q17 — Argo CD, staybook-dev](captures/tp3/p2-argocd-2-staybook-dev.png)
+
 **Suffisant :** le `port` est ce que voient les **clients** du Service (le NodePort, les autres pods). Le `targetPort` est le port du **conteneur** vers lequel le Service redirige. Changer `targetPort` suffit donc à suivre le nouveau port de nginx.
 
 **Préférable :** le port 80 du Service est l'interface **stable** vers l'extérieur. Seul le détail interne change : aucun client, aucune configuration (gateway, NodePort, kind) n'a à être modifié.
@@ -409,6 +419,10 @@ _La règle `require-requests-limits` vise les pods, mais les rapports mentionnen
 
 Les rapports listent des `Deployment`, des `ReplicaSet` et des `StatefulSet` (voir la capture de la Q22) : Kyverno **génère automatiquement** (`autogen`) des règles équivalentes pour les contrôleurs de pods à partir d'une règle écrite pour les pods.
 
+![Q23 — les règles générées automatiquement (autogen)](captures/tp3/p3-q23-autogen.png)
+
+La capture est prise après les corrections de la partie 3.5, c'est pourquoi les rapports y sont tous en `pass`. Elle montre les règles que Kyverno a générées (`cronjobs` et `defaults`, qui couvre `daemonsets`, `deployments`, `replicasets`, `statefulsets` et `jobs`), l'expression générée, qui lit `object.spec.template.spec.containers` au lieu de `object.spec.containers`, et l'autogen désactivé pour `require-run-as-nonroot`.
+
 **L'intérêt :** un Deployment dont le modèle de pod viole la règle est refusé **dès sa création**, au moment du `kubectl apply` ou de la synchronisation d'Argo CD, avec un message clair pour la personne qui déploie. Si on attendait le pod, le Deployment serait accepté, et seul le ReplicaSet échouerait ensuite à créer ses pods, avec une erreur dans les événements, que personne ne regarde.
 
 La règle `require-run-as-nonroot`, elle, désactive l'autogen (`controllers: []`) : c'est la plateforme qui pose ces réglages sur le **pod** (règle de mutation suivante), pas dans les Deployments.
@@ -459,6 +473,14 @@ _Le push dans `staybook-src` n'a déclenché aucun pipeline : pourquoi ? (Relise
 ![Q26 — le diff du Dockerfile du gateway](captures/tp3/p3-q26-diff-gateway.png)
 
 ![Q26 — aucun pipeline déclenché par le push](captures/tp3/p3-q26-pas-de-pipeline.png)
+
+Sur GitHub, l'onglet Actions de `staybook-src` n'a pas de nouveau run (toujours 5 runs, dont les trois de la partie 2) :
+
+![Q26 — GitHub Actions : aucun nouveau run](captures/tp3/p3-gh-1-actions-sans-nouveau-run.png)
+
+Le commit « fix: services Node en non-root » est bien en haut de l'historique, sans coche ni croix de pipeline à côté, contrairement aux trois commits du front :
+
+![Q26 — historique de staybook-src](captures/tp3/p3-gh-2-commits-src.png)
 
 Le bloc `on: push` du workflow est limité par `paths:` à `front/**`, `.trivyignore` et au fichier du workflow. Mes modifications portaient sur `gateway/`, `hotels-service/`, `reservations-service/` et `rag-service/` : aucun chemin ne correspond, le workflow ne démarre pas (la liste des runs n'a pas changé).
 
@@ -519,3 +541,8 @@ _Kubernetes propose lui-même deux mécanismes proches : Pod Security Admission 
 4. des **messages personnalisés** en français, qui disent quoi faire ;
 5. la **vérification des signatures d'images** (partie 5), que ni PSA ni ValidatingAdmissionPolicy ne savent faire ;
 6. des règles gérées comme du code (YAML dans Git, déployé par Argo CD).
+
+
+Historique des commits de `staybook-gitops` à la fin de la partie 3 (Kyverno, règles, mutation, services durcis, mode Deny) :
+
+![Partie 3 — historique de staybook-gitops sur GitHub](captures/tp3/p3-gh-3-commits-gitops.png)
