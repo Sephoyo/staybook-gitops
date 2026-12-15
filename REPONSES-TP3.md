@@ -269,7 +269,7 @@ Celui de `sbom-front-sha-2959ff4` est au format **CycloneDX 1.7** (JSON), avec *
 
 Le jour de **Log4Shell** (faille critique dans la bibliothèque Java log4j, décembre 2021), tout le monde s'est demandé : « **est-ce que j'utilise log4j, et dans quelles versions, dans lesquelles de mes images ?** » Avec un SBOM par image, on interroge les inventaires (un `grep` ou `jq`) et on a la réponse en quelques secondes, sans ré-ouvrir ni reconstruire chaque image.
 
-Le rapport Trivy complet de l'image part aussi dans l'onglet **Security → Code scanning** du dépôt. L'onglet **Security → Code scanning** (page connectée) montre **0 Open et 236 Closed** : les 236 alertes du scan du deuxième push (3 critiques, 75 élevées, 109 moyennes, 49 faibles) sont toutes passées à l'état **fixed** après le troisième push, dont l'analyse ne contient plus aucun résultat :
+Le rapport Trivy complet de l'image part aussi dans l'onglet **Security → Code scanning** du dépôt, qui affiche **0 Open et 236 Closed** : les 236 alertes du scan du deuxième push (3 critiques, 75 élevées, 109 moyennes, 49 faibles) sont toutes passées à l'état **fixed** après le troisième push, dont l'analyse ne contient plus aucun résultat :
 
 ![Q15 — onglet Security, Code scanning sur GitHub](captures/tp3/p2-gh-5-code-scanning-connecte.png)
 
