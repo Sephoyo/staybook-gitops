@@ -188,6 +188,10 @@ _Quel job échoue, à quelle étape, avec quel message ? Les deux autres jobs on
 
 ![Q11 — premier push : le pipeline est rouge](captures/tp3/p2-q11-run-rouge-1.png)
 
+Sur GitHub (onglet Actions du dépôt `staybook-src`), le run #3 est rouge : le premier job échoue, les deux suivants sont grisés :
+
+![Q11 — GitHub Actions, run rouge](captures/tp3/p2-gh-2-run1-rouge.png)
+
 **Le job `securite-code`** échoue, à l'étape « **Dockerfile — mauvaises configurations** », avec :
 `DS-0002 (HIGH): Specify at least 1 USER command in Dockerfile with non-root user as argument`, puis `Process completed with exit code 1`. C'est exactement le problème relevé à la Q7 avec `trivy config` à la main : le conteneur tourne en root. L'étape suivante (secrets) a tourné et réussi, grâce à `if: !cancelled()`.
 
@@ -213,6 +217,10 @@ _Le premier job passe. Où le pipeline s'arrête-t-il cette fois ? Combien de fa
 
 ![Q13 — deuxième push : la barrière bloque l'image](captures/tp3/p2-q13-run-rouge-2.png)
 
+Sur GitHub, le job 1 est vert, le job 2 rouge et le job 3 « annulé » (`CD — déclarer la nouvelle image`) :
+
+![Q13 — GitHub Actions, run rouge à la barrière](captures/tp3/p2-gh-3-run2-rouge-barriere.png)
+
 `securite-code` passe. Le pipeline s'arrête dans `build-scan-push`, à l'étape « **Scan de l'image — barrière** » : **78 failles** (75 HIGH et 3 CRITICAL) avec un correctif disponible. Le build local et le rapport SARIF ont fonctionné, mais la connexion à ghcr.io, le push, le SBOM et la signature sont sautés (`-`) : rien n'est publié, et `update-gitops` ne tourne pas.
 
 **Les deux problèmes ne sont pas liés.** Être non-root (le `USER`) se voit **dans le Dockerfile**, par lecture : `trivy config` l'attrape avant même de construire. Les failles viennent du **contenu** de l'image de base (paquets Alpine, nginx 1.27) : le Dockerfile ne les montre pas, il faut **construire l'image et la scanner**. On peut avoir une image non-root pleine de failles, ou une image à jour qui tourne en root.
@@ -225,6 +233,18 @@ _Trois choses distinguent ce Dockerfile du précédent : la version, la variante
 ![Q14 — le diff du Dockerfile à jour](captures/tp3/p2-q14-diff-a-jour.png)
 
 ![Q14 — troisième push : les trois jobs passent](captures/tp3/p2-q14-run-vert.png)
+
+L'historique des runs sur GitHub : rouge, rouge, puis vert (les deux runs du 27 novembre sont ceux du TP 2) :
+
+![Q14 — GitHub Actions, historique des runs](captures/tp3/p2-gh-1-actions-liste.png)
+
+Le run vert, avec ses trois jobs et l'artefact `sbom-front-sha-2959ff4` :
+
+![Q14 — GitHub Actions, run vert et artefact SBOM](captures/tp3/p2-gh-4-run3-vert-sbom.png)
+
+La page du package `staybook-front` : la nouvelle image `sha-2959ff4`, et juste au-dessus un second objet `sha256-5e4ecad2…` : c'est la **signature** cosign, stockée dans le registre à côté de l'image :
+
+![Q14 — package staybook-front sur ghcr.io](captures/tp3/p2-gh-6b-package-detail.png)
 
 - **Version (nginx 1.31 au lieu de 1.27)** : corrige les failles déjà connues de l'ancienne version de nginx et de l'image de base qui va avec.
 - **Variante `alpine-slim`** : image allégée, avec moins de paquets et de modules installés. Moins de code embarqué veut dire moins de composants dans lesquels des failles seront découvertes, c'est-à-dire une **surface d'attaque réduite**.
@@ -245,7 +265,9 @@ Celui de `sbom-front-sha-2959ff4` est au format **CycloneDX 1.7** (JSON), avec *
 
 Le jour de **Log4Shell** (faille critique dans la bibliothèque Java log4j, décembre 2021), tout le monde s'est demandé : « **est-ce que j'utilise log4j, et dans quelles versions, dans lesquelles de mes images ?** » Avec un SBOM par image, on interroge les inventaires (un `grep` ou `jq`) et on a la réponse en quelques secondes, sans ré-ouvrir ni reconstruire chaque image.
 
-Le rapport Trivy complet de l'image est aussi dans l'onglet **Security → Code scanning** du dépôt (30 alertes visibles par l'API au moment de la vérification).
+Le rapport Trivy complet de l'image part aussi dans l'onglet **Security → Code scanning** du dépôt. Cet onglet demande d'être connecté à GitHub : voici le même contenu lu avec l'API (`gh api`). Les 236 alertes du scan du deuxième push (3 critiques, 75 élevées, 109 moyennes, 49 faibles) sont toutes passées à l'état **fixed** après le troisième push, dont l'analyse ne contient plus aucun résultat (0) :
+
+![Q15 — alertes code scanning lues avec l'API](captures/tp3/p2-gh-5-code-scanning-api.png)
 
 
 ### Question 16
@@ -272,6 +294,14 @@ _Dans `40-front.yaml`, le port du Service (`port: 80`) n'a pas changé, seul `ta
 ![Q17 — le diff de la pull request](captures/tp3/p2-q17-diff-pr.png)
 
 ![Q17 — après la fusion de la pull request](captures/tp3/p2-q17-apres-merge.png)
+
+La pull request #2 sur GitHub, fusionnée, avec ses 2 fichiers modifiés :
+
+![Q17 — la pull request #2 sur GitHub](captures/tp3/p2-gh-7-pull-request-2.png)
+
+L'historique de `staybook-gitops` : le commit `ci(dev)` de la CI (`staybook-ci`), puis la fusion de la pull request :
+
+![Q17 — historique du dépôt staybook-gitops](captures/tp3/p2-gh-8-commits-gitops.png)
 
 **Suffisant :** le `port` est ce que voient les **clients** du Service (le NodePort, les autres pods). Le `targetPort` est le port du **conteneur** vers lequel le Service redirige. Changer `targetPort` suffit donc à suivre le nouveau port de nginx.
 
