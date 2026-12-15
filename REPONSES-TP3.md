@@ -384,7 +384,7 @@ Dans `disallow-latest-tag` :
 
 Les expressions sont écrites en **CEL** (Common Expression Language), le langage d'expression de Kubernetes. La règle active aussi `evaluation.background.enabled: true` pour évaluer ce qui tourne déjà.
 
-**Pourquoi `kube-system`, `argocd` et `concierge` ne sont pas concernés :** parce que `namespaceSelector` ne liste que les deux namespaces StayBook. C'est défendable pour `kube-system` (composants système qui ont besoin de privilèges, qu'on ne veut surtout pas casser) et pour `argocd` (images tierces, que nous ne maîtrisons pas). C'est plus discutable pour `concierge` : ce sont nos propres services, mais avec des images tierces (Ollama, Qdrant) qui tournent en root. On a choisi de commencer par le périmètre qu'on contrôle, en élargissant ensuite. Ce n'est pas un état définitif.
+**Pourquoi `kube-system`, `argocd` et `concierge` ne sont pas concernés :** parce que `namespaceSelector` ne liste que les deux namespaces StayBook. C'est défendable pour `kube-system` (composants système qui ont besoin de privilèges, qu'on ne veut surtout pas casser) et pour `argocd` (images tierces, que nous ne maîtrisons pas). C'est plus discutable pour `concierge` : ce sont nos propres déploiements, mais avec des images tierces (Ollama, Qdrant) dont Trivy a relevé le contexte de sécurité par défaut (Q7), qui autorise root. On a choisi de commencer par le périmètre qu'on contrôle, en élargissant ensuite. Ce n'est pas un état définitif.
 
 
 ### Question 22
