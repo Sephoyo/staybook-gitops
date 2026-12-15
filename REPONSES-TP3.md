@@ -335,3 +335,47 @@ Je ne les ai pas activés (non demandé, la CI doit pousser en dev) ; PR #3 ferm
 
 ![Q32 — PR #3 fermée sans fusion](captures/tp3/p4-q32-gh-pr3-fermee.png)
 
+
+## Partie 5 — Signature et vérification
+
+### Question 33
+
+La première commande (identité `Sephoyo/staybook-src … front.yml@refs/heads/main`) **réussit** : `The cosign claims were validated`, la signature est dans le journal de transparence et le certificat est valide. La seconde (`attaquant` à la place de `Sephoyo`) échoue : `Error: no matching attestations: failed to verify certificate identity: no matching CertificateIdentity found`.  
+On vérifie **par qui** l'image est signée (l'identité du workflow dans le certificat), pas seulement qu'elle l'est.  
+Une signature « par n'importe qui » ne vaut rien : un attaquant pourrait signer lui-même son image malveillante.
+
+![Q33 — cosign verify, bonne identité puis « attaquant »](captures/tp3/p5-q33-cosign-verify.png)
+
+### Question 34
+
+`id-token: write` permet au job de demander à GitHub un **jeton OIDC** prouvant « je suis le workflow `front.yml` du dépôt `Sephoyo/staybook-src` sur `main` » : Sigstore l'échange contre un certificat de 10 minutes (`cosign sign --yes "<image>@<digest>"`).  
+On signe l'**empreinte** `sha256:…` car un tag est mobile (il pourrait être repointé vers une autre image), alors que l'empreinte identifie exactement ce contenu.  
+Il n'y a **pas de clé privée à protéger** : la clé est éphémère et jetée après la signature ; ce qu'il faut protéger, c'est le workflow lui-même (accès au dépôt, branche `main`).
+
+### Question 35
+
+La validation 1 impose que le conteneur `front` vienne de **mon registre** (`ghcr.io/sephoyo/staybook-front`) ; la 2 exige que chaque image de ce registre porte la **signature du pipeline** (`verifyImageSignatures`).  
+Sans la première, un attaquant n'aurait qu'à changer de registre pour échapper à la vérification, car la signature n'est contrôlée que sur les images de mon registre.  
+La règle ne vise que `staybook-prod` : le dev accepte les images locales non signées (`v2`), la contrainte est réservée à ce qui est livré aux utilisateurs.
+
+![Q35 — la règle activée et complétée](captures/tp3/p5-q35-regle-signature.png)
+
+### Question 36
+
+(1) `staybook-front:v1` en prod : **refusée** par la validation 1 (« En prod, le front doit venir de ghcr.io/sephoyo/staybook-front. »). (2) `ghcr.io/sephoyo/staybook-front:sha-314fdcb` (TP 2) : **refusée** par la validation 2 (« Image du front non signée par le pipeline… » : `no signatures found`). (3) `staybook-front:v2` en **dev** : **acceptée**, la règle ne vise que la prod.  
+Le rollback du TP 2 vers `v1` n'est **plus possible** en prod : on ne peut revenir qu'à une image **signée par le pipeline** (par exemple `sha-2959ff4`).  
+C'est une garantie plutôt qu'une contrainte : même en urgence, on ne peut pas remettre en production une image dont l'origine n'est pas prouvée.
+
+![Q36 — les trois tentatives en dry-run serveur](captures/tp3/p5-q36-trois-tentatives.png)
+
+### Question 37
+
+Dans l'ordre après `git push` : **CI des sources** — (1) `securite-code` (Trivy config du Dockerfile, secrets) arrête un Dockerfile en root ou un secret ; (2) scan de l'image (barrière HIGH/CRITICAL) arrête une image vulnérable avant publication, puis SBOM et signature cosign. **CI GitOps** — (3) la CI écrit le tag en dev, puis `policy-check` sur la PR de promotion (rendu Kustomize, règles Kyverno hors ligne, Trivy) arrête `latest`, l'absence de `resources`, le root.  
+**Cluster** — (4) AppProject Argo CD (dépôts et namespaces autorisés) ; (5) admission Kyverno : règles `Deny` (latest, resources, non-root) et mutation `harden-pods` ; (6) en prod, **signature vérifiée** (image non signée refusée) ; (7) kubelet (`runAsNonRoot`) et sondes de readiness arrêtent un pod non conforme ou non prêt.  
+Résultat : titre « StayBook v3 — sécurisé » en dev (8081) et en prod (8082), après le run vert de `staybook-src` et la PR #4 (`policy-check` vert) fusionnée.
+
+![Q37 — run vert des sources (3 jobs, SBOM)](captures/tp3/p5-q37-gh-run-src.png)
+
+![Q37 — PR #4 fusionnée, policy-check vert](captures/tp3/p5-q37-gh-pr4.png)
+
+![Q37 — nouveau titre en dev et en prod](captures/tp3/p5-q37-livraison-prod.png)
